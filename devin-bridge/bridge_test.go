@@ -68,6 +68,7 @@ func TestBridgeRoundTrip(t *testing.T) {
 	const otherParent = "100000000000000014"
 	const noWriteParent = "100000000000000015"
 	const noWriteThread = "100000000000000016"
+	const lockedThread = "100000000000000017"
 	events := make(chan map[string]string, 32)
 	replies := make(chan struct {
 		Thread string
@@ -135,6 +136,8 @@ func TestBridgeRoundTrip(t *testing.T) {
 		thread,
 		{ID: inactiveThread, GuildID: guildID, ParentID: parentID, Type: discordgo.ChannelTypeGuildPublicThread},
 		{ID: noWriteThread, GuildID: guildID, ParentID: noWriteParent, Type: discordgo.ChannelTypeGuildPublicThread},
+		{ID: lockedThread, GuildID: guildID, ParentID: parentID, Type: discordgo.ChannelTypeGuildPublicThread,
+			ThreadMetadata: &discordgo.ThreadMetadata{Locked: true}},
 	})
 	addGuild(otherGuild, []*discordgo.Channel{{ID: otherParent, GuildID: otherGuild, Type: discordgo.ChannelTypeGuildForum}},
 		[]*discordgo.Channel{{ID: privateThread, GuildID: otherGuild, ParentID: otherParent, Type: discordgo.ChannelTypeGuildPrivateThread}})
@@ -220,6 +223,7 @@ func TestBridgeRoundTrip(t *testing.T) {
 	b.onMessage(ctx, gatewayMessage(17, parentID, otherUser, mention+"unauthorized", true))
 	b.onMessage(ctx, gatewayMessage(18, inactiveThread, userID, mention+"not a real mention", false))
 	b.onMessage(ctx, gatewayMessage(19, noWriteThread, userID, mention+"no send", true))
+	b.onMessage(ctx, gatewayMessage(27, lockedThread, userID, mention+"locked thread", true))
 	assertNoOutput()
 
 	first := gatewayMessage(5, parentID, userID, mention+"確認して", true)

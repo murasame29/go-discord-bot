@@ -49,9 +49,14 @@ func (d discordSession) resolveThread(ctx context.Context, m *discordgo.Message,
 			return "", unavailable
 		}
 	}
-	if !thread.IsThread() || thread.GuildID != m.GuildID ||
-		(thread.ThreadMetadata != nil && thread.ThreadMetadata.Archived && thread.ThreadMetadata.Locked) ||
-		!d.hasPermissions(ctx, thread.ParentID, discordgo.PermissionViewChannel|discordgo.PermissionSendMessagesInThreads) {
+	required := int64(discordgo.PermissionViewChannel | discordgo.PermissionSendMessagesInThreads)
+	if meta := thread.ThreadMetadata; meta != nil && meta.Locked {
+		if meta.Archived {
+			return "", unavailable
+		}
+		required |= discordgo.PermissionManageThreads
+	}
+	if !thread.IsThread() || thread.GuildID != m.GuildID || !d.hasPermissions(ctx, thread.ParentID, required) {
 		return "", unavailable
 	}
 	return thread.ID, nil
