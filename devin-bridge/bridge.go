@@ -102,11 +102,14 @@ func (b *bridge) onMessage(ctx context.Context, m *discordgo.Message) {
 	}
 	mentioned := slices.ContainsFunc(m.Mentions, func(u *discordgo.User) bool { return u != nil && u.ID == b.botID })
 	b.mu.Lock()
-	active := now.Before(b.threads[threadKey{m.GuildID, m.ChannelID}])
+	b.pruneLocked(now)
+	source := threadKey{m.GuildID, m.ChannelID}
+	active := now.Before(b.threads[source])
 	id := b.receipt(m.ID)
 	duplicate := b.requests[id] != nil
+	hasCapacity := b.hasCapacityLocked(m.Author.ID, source, threadKey{m.GuildID, m.ID})
 	b.mu.Unlock()
-	if duplicate || (!mentioned && !active) {
+	if duplicate || !hasCapacity || (!mentioned && !active) {
 		return
 	}
 	question := strings.TrimSpace(strings.NewReplacer("<@"+b.botID+">", "", "<@!"+b.botID+">", "").Replace(m.Content))
@@ -177,22 +180,27 @@ func (b *bridge) reserve(id string, item *pending, now time.Time) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.pruneLocked(now)
-	if b.requests[id] != nil || len(b.requests) >= maxRequests {
-		return false
-	}
-	inFlight := 0
-	for _, p := range b.requests {
-		if p.userID == item.userID && !p.done {
-			inFlight++
-		}
-	}
 	key := threadKey{item.data.GuildID, item.data.Channel}
-	if inFlight >= maxPerUser || (b.threads[key].IsZero() && len(b.threads) >= maxThreads) {
+	if b.requests[id] != nil || !b.hasCapacityLocked(item.userID, key) {
 		return false
 	}
 	b.requests[id] = item
 	b.threads[key] = now.Add(threadTTL)
 	return true
+}
+
+func (b *bridge) hasCapacityLocked(userID string, keys ...threadKey) bool {
+	if len(b.requests) >= maxRequests {
+		return false
+	}
+	inFlight := 0
+	for _, p := range b.requests {
+		if p.userID == userID && !p.done {
+			inFlight++
+		}
+	}
+	return inFlight < maxPerUser && (len(b.threads) < maxThreads ||
+		slices.ContainsFunc(keys, func(key threadKey) bool { return !b.threads[key].IsZero() }))
 }
 
 func (b *bridge) forward(ctx context.Context, id string) {

@@ -261,4 +261,11 @@ func TestBridgeRoundTrip(t *testing.T) {
 	}
 	reply(id, second, privateThread)
 	assertNoOutput()
+
+	for i := 0; i < maxPerUser; i++ {
+		b.onMessage(ctx, gatewayMessage(30+i, threadID, userID, "pending", false))
+		receive(t, events)
+	}
+	b.onMessage(ctx, gatewayMessage(35, parentID, userID, mention+"too many requests", true))
+	assertNoOutput()
 }
