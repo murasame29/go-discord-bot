@@ -1,8 +1,7 @@
 package main
 
 import (
-	"crypto/ed25519"
-	"encoding/hex"
+	"context"
 	"errors"
 	"log"
 	"net/http"
@@ -10,24 +9,21 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/bwmarrin/discordgo"
 )
 
 type config struct {
-	publicKey                 ed25519.PublicKey
-	appID                     string
+	botToken                  string
 	allowed                   map[string]bool
 	webhookURL, webhookSecret string
 	mcpSecret                 string
 }
 
 func loadConfig(env func(string) string) (config, error) {
-	key, err := hex.DecodeString(env("DISCORD_PUBLIC_KEY"))
-	if err != nil || len(key) != ed25519.PublicKeySize {
-		return config{}, errors.New("DISCORD_PUBLIC_KEY must be a 32-byte hex public key")
-	}
-	appID := env("DISCORD_APPLICATION_ID")
-	if !snowflake(appID) {
-		return config{}, errors.New("DISCORD_APPLICATION_ID must be a Discord ID")
+	token := strings.TrimSpace(env("DISCORD_BOT_TOKEN"))
+	if token == "" {
+		return config{}, errors.New("DISCORD_BOT_TOKEN is required")
 	}
 	allowed := map[string]bool{}
 	for _, id := range strings.Split(env("DISCORD_ALLOWED_USER_IDS"), ",") {
@@ -48,7 +44,7 @@ func loadConfig(env func(string) string) (config, error) {
 	if webhookSecret == "" || len(mcpSecret) < 32 || webhookSecret == mcpSecret {
 		return config{}, errors.New("provide distinct DEVIN_WEBHOOK_SECRET and DISCORD_MCP_TOKEN (at least 32 bytes)")
 	}
-	return config{key, appID, allowed, webhook, webhookSecret, mcpSecret}, nil
+	return config{token, allowed, webhook, webhookSecret, mcpSecret}, nil
 }
 
 func main() {
@@ -66,7 +62,39 @@ func main() {
 			return http.ErrUseLastResponse
 		},
 	}
-	bridge := newBridge(cfg, client, "https://discord.com/api/v10")
+	session, err := discordgo.New("Bot " + cfg.botToken)
+	if err != nil {
+		log.Fatal("Discord session could not be created")
+	}
+	session.Client = client
+	session.Identify.Intents = discordgo.IntentsGuilds | discordgo.IntentsGuildMessages | discordgo.IntentMessageContent
+	session.SyncEvents = true
+	bot, err := session.User("@me")
+	if err != nil || bot == nil || !bot.Bot || !snowflake(bot.ID) {
+		log.Fatal("Discord bot identity could not be verified")
+	}
+	bridge := newBridge(cfg, client, discordSession{session, bot.ID}, bot.ID)
+	incoming := make(chan discordgo.Message, 64)
+	session.AddHandler(func(_ *discordgo.Session, event *discordgo.MessageCreate) {
+		if bridge.eligible(event.Message) {
+			select {
+			case incoming <- *event.Message:
+			default:
+				log.Print("Discord event queue is full; message skipped")
+			}
+		}
+	})
+	go func() {
+		for message := range incoming {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			bridge.onMessage(ctx, &message)
+			cancel()
+		}
+	}()
+	if err := session.Open(); err != nil {
+		log.Fatal("Could not connect to the Discord Gateway; check the bot token and Message Content Intent")
+	}
+	defer session.Close()
 	go func() {
 		ticker := time.NewTicker(time.Minute)
 		defer ticker.Stop()
